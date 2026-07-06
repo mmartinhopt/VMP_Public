@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Instala uma configuração WireGuard nova e inicia a respetiva interface de forma idempotente.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [create-network] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+get_listen_port() {
+  local conf="$1"
+  grep -E '^[[:space:]]*ListenPort[[:space:]]*=' "$conf" | head -n1 | awk -F'=' '{print $2}' | tr -d '[:space:]'
+}
+
+assert_listen_port_available() {
+  local iface="$1"
+  local conf="$2"
+  local port
+  port="$(get_listen_port "$conf")"
+
+  if [[ -z "$port" || ! "$port" =~ ^[0-9]+$ || "$port" -lt 1 || "$port" -gt 65535 ]]; then
+    log "invalid or missing ListenPort in ${conf}: ${port}"
+    echo "Invalid or missing ListenPort" >&2
+    exit 1
+  fi
+
+  # Impede duas interfaces ativas de tentarem escutar na mesma porta UDP.
+  shopt -s nullglob
+  for existing_conf in /etc/wireguard/*.conf; do
+    local existing_iface
+    local existing_port
+    existing_iface="$(basename "$existing_conf" .conf)"
+    existing_port="$(get_listen_port "$existing_conf")"
+
+    if [[ "$existing_iface" != "$iface" && "$existing_port" == "$port" ]] &&
+      systemctl is-active --quiet "wg-quick@${existing_iface}"; then
+      log "ListenPort ${port} already active on ${existing_iface}"
+      echo "ListenPort ${port} already active on ${existing_iface}" >&2
+      exit 1
+    fi
+  done
+  shopt -u nullglob
+}
+
+ensure_ufw_port_open() {
+  local conf="$1"
+  local port
+  port="$(get_listen_port "$conf")"
+
+  if [[ -z "$port" || ! "$port" =~ ^[0-9]+$ || "$port" -lt 1 || "$port" -gt 65535 ]]; then
+    log "invalid or missing ListenPort in ${conf}: ${port}"
+    echo "Invalid or missing ListenPort" >&2
+    exit 1
+  fi
+
+  # UFW é opcional; quando estiver ativo, garante a abertura da porta WireGuard.
+  if ! command -v ufw >/dev/null 2>&1; then
+    log "ufw not installed; skipping firewall open for udp/${port}"
+    return
+  fi
+
+  if ! ufw status | grep -qi '^Status: active'; then
+    log "ufw inactive; skipping firewall open for udp/${port}"
+    return
+  fi
+
+  if ufw allow "${port}/udp" >/dev/null 2>&1; then
+    log "ufw allow ${port}/udp ensured"
+    return
+  fi
+
+  log "ufw allow ${port}/udp failed; continuing without changing UFW"
+}
+
+get_interface_cidr() {
+  local conf="$1"
+  grep -E '^[[:space:]]*Address[[:space:]]*=' "$conf" |
+    head -n1 |
+    awk -F'=' '{print $2}' |
+    awk -F',' '{print $1}' |
+    tr -d '[:space:]'
+}
+
+ensure_routing() {
+  local iface="$1"
+  local conf="$2"
+  local cidr
+  cidr="$(get_interface_cidr "$conf")"
+
+  if [[ -z "$cidr" ]]; then
+    log "Address missing in ${conf}; routing validation skipped"
+    return
+  fi
+
+  /usr/local/bin/wg-agent-ensure-network-routing "$iface" "$cidr"
+}
+
+iface="${1:-}"
+config_path="${2:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if [[ -z "$config_path" || ! -f "$config_path" ]]; then
+  log "config file not found: ${config_path}"
+  echo "Config file not found" >&2
+  exit 1
+fi
+
+install -d -m 700 /etc/wireguard
+assert_listen_port_available "$iface" "$config_path"
+
+existing_conf="/etc/wireguard/${iface}.conf"
+if [[ -f "$existing_conf" ]]; then
+  # Uma chave pública igual indica que a interface já representa a mesma rede.
+  log "existing config detected: ${existing_conf}"
+  existing_private_key="$(grep -E '^PrivateKey\s*=' "$existing_conf" | head -n1 | awk -F'=' '{print $2}' | tr -d '[:space:]')"
+  new_private_key="$(grep -E '^PrivateKey\s*=' "$config_path" | head -n1 | awk -F'=' '{print $2}' | tr -d '[:space:]')"
+
+  if [[ -n "$existing_private_key" && -n "$new_private_key" ]]; then
+    existing_public_key="$(printf '%s' "$existing_private_key" | wg pubkey 2>/dev/null || true)"
+    new_public_key="$(printf '%s' "$new_private_key" | wg pubkey 2>/dev/null || true)"
+
+    if [[ -n "$existing_public_key" && "$existing_public_key" == "$new_public_key" ]]; then
+      log "public key matches existing config; keeping current file"
+      ensure_ufw_port_open "$existing_conf"
+      ensure_routing "$iface" "$existing_conf"
+      systemctl enable --now "wg-quick@${iface}"
+      exit 0
+    fi
+  fi
+
+  log "public key mismatch or missing; replacing config"
+fi
+
+install -m 600 "$config_path" "$existing_conf"
+log "installed new config at ${existing_conf}"
+
+ensure_ufw_port_open "$existing_conf"
+ensure_routing "$iface" "$existing_conf"
+systemctl enable --now "wg-quick@${iface}"
+log "wg-quick@${iface} enabled and started"

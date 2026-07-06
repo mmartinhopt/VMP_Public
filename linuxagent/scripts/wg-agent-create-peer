@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Adiciona ou atualiza um peer no estado ativo e na configuração persistente da interface.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [create-peer] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+remove_peer_from_config() {
+  # Reescreve o ficheiro por blocos para remover apenas o peer com a chave indicada.
+  local conf="$1"
+  local key="$2"
+  local tmp
+  tmp="$(mktemp)"
+
+  awk -v target_key="$key" '
+    function flush_block(    i) {
+      if (line_count == 0) return
+
+      if (!(section == "peer" && public_key == target_key)) {
+        for (i = 1; i <= line_count; i++) print lines[i]
+      }
+
+      line_count = 0
+      section = ""
+      public_key = ""
+    }
+
+    /^[[:space:]]*\[/ {
+      flush_block()
+      section = (tolower($0) ~ /^[[:space:]]*\[peer\][[:space:]]*$/) ? "peer" : "other"
+    }
+
+    {
+      line_count++
+      lines[line_count] = $0
+
+      if (section == "peer" && $0 ~ /^[[:space:]]*PublicKey[[:space:]]*=/) {
+        split($0, parts, "=")
+        public_key = parts[2]
+        gsub(/[[:space:]]/, "", public_key)
+      }
+    }
+
+    END {
+      flush_block()
+    }
+  ' "$conf" > "$tmp"
+
+  install -m 600 "$tmp" "$conf"
+  rm -f "$tmp"
+}
+
+remove_allowed_ips_conflicts_from_config() {
+  # WireGuard exige AllowedIPs exclusivos dentro da mesma interface.
+  local conf="$1"
+  local keep_key="$2"
+  local ips="$3"
+  local tmp
+  tmp="$(mktemp)"
+
+  awk -v keep_key="$keep_key" -v target_ips="$ips" '
+    function trim(value) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      return value
+    }
+
+    function flush_block(    i) {
+      if (line_count == 0) return
+
+      if (!(section == "peer" && allowed_ips == target_ips && public_key != keep_key)) {
+        for (i = 1; i <= line_count; i++) print lines[i]
+      }
+
+      line_count = 0
+      section = ""
+      public_key = ""
+      allowed_ips = ""
+    }
+
+    /^[[:space:]]*\[/ {
+      flush_block()
+      section = (tolower($0) ~ /^[[:space:]]*\[peer\][[:space:]]*$/) ? "peer" : "other"
+    }
+
+    {
+      line_count++
+      lines[line_count] = $0
+
+      if (section == "peer" && $0 ~ /^[[:space:]]*PublicKey[[:space:]]*=/) {
+        split($0, parts, "=")
+        public_key = parts[2]
+        gsub(/[[:space:]]/, "", public_key)
+      }
+
+      if (section == "peer" && $0 ~ /^[[:space:]]*AllowedIPs[[:space:]]*=/) {
+        split($0, parts, "=")
+        allowed_ips = trim(parts[2])
+      }
+    }
+
+    END {
+      flush_block()
+    }
+  ' "$conf" > "$tmp"
+
+  install -m 600 "$tmp" "$conf"
+  rm -f "$tmp"
+}
+
+upsert_peer_in_config() {
+  local conf="$1"
+  local key="$2"
+  local ips="$3"
+
+  remove_allowed_ips_conflicts_from_config "$conf" "$key" "$ips"
+  remove_peer_from_config "$conf" "$key"
+  {
+    printf '\n[Peer]\n'
+    printf 'PublicKey = %s\n' "$key"
+    printf 'AllowedIPs = %s\n' "$ips"
+  } >> "$conf"
+  chmod 600 "$conf"
+}
+
+iface="${1:-}"
+public_key="${2:-}"
+allowed_ips="${3:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if [[ -z "$public_key" || -z "$allowed_ips" ]]; then
+  log "missing peer arguments"
+  echo "Missing peer arguments" >&2
+  exit 1
+fi
+
+if [[ ! "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+  log "invalid peer public key"
+  echo "Invalid peer public key" >&2
+  exit 1
+fi
+
+config_path="/etc/wireguard/${iface}.conf"
+conflicting_keys="$(wg show "$iface" allowed-ips 2>/dev/null | awk -v key="$public_key" -v ips="$allowed_ips" '$2 == ips && $1 != key {print $1}')"
+if [[ -n "$conflicting_keys" ]]; then
+  # Remove conflitos do runtime antes de aplicar o peer pretendido.
+  while IFS= read -r conflicting_key; do
+    [[ -z "$conflicting_key" ]] && continue
+    wg set "$iface" peer "$conflicting_key" remove
+    log "removed runtime peer with conflicting allowed-ips ${allowed_ips}"
+  done <<< "$conflicting_keys"
+fi
+
+existing_allowed_ips="$(wg show "$iface" allowed-ips 2>/dev/null | awk -v key="$public_key" '$1 == key {print $2}')"
+if [[ -n "$existing_allowed_ips" ]]; then
+  if [[ "$existing_allowed_ips" == "$allowed_ips" ]]; then
+    if [[ -f "$config_path" ]]; then
+      upsert_peer_in_config "$config_path" "$public_key" "$allowed_ips"
+      log "peer already exists in runtime; config ensured"
+    else
+      log "peer already exists in runtime; config not found"
+    fi
+    exit 0
+  fi
+  log "peer exists with different allowed-ips; updating"
+fi
+
+if wg set "$iface" peer "$public_key" allowed-ips "$allowed_ips"; then
+  log "peer applied on runtime for ${iface}"
+else
+  # Quando a interface está parada, a alteração persistente será aplicada no próximo arranque.
+  if [[ ! -f "$config_path" ]]; then
+    log "wg runtime update failed and config not found for ${iface}"
+    echo "Interface not available and config not found" >&2
+    exit 1
+  fi
+
+  log "wg runtime update failed for ${iface}; editing config only"
+fi
+
+if [[ -f "$config_path" ]]; then
+  upsert_peer_in_config "$config_path" "$public_key" "$allowed_ips"
+  log "peer ensured in ${config_path}"
+fi

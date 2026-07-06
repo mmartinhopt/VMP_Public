@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Executa o relatório local de métricas usando a configuração instalada do agente.
+set -euo pipefail
+
+config_path="${WG_AGENT_CONFIG:-/etc/wg-agent/config.json}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+report_path="${script_dir}/../dist/metrics-report.js"
+
+if [[ ! -f "$report_path" ]]; then
+  echo "metrics-report build not found. Run: npm run build" >&2
+  exit 1
+fi
+
+# A variável é aplicada apenas a este processo e não altera o ambiente global.
+WG_AGENT_CONFIG="$config_path" node "$report_path"

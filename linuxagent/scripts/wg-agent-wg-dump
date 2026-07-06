@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Expõe de forma restrita o dump WireGuard necessário à recolha de métricas pelo agente.
+set -euo pipefail
+
+# exec substitui o processo do script e preserva o código de saída do comando WireGuard.
+exec /usr/bin/wg show all dump

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Para uma interface WireGuard e remove a abertura da respetiva porta no UFW.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [disable-network] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+get_listen_port() {
+  local conf="$1"
+  grep -E '^[[:space:]]*ListenPort[[:space:]]*=' "$conf" | head -n1 | awk -F'=' '{print $2}' | tr -d '[:space:]'
+}
+
+ensure_ufw_port_closed() {
+  local conf="$1"
+  local port
+  port="$(get_listen_port "$conf")"
+
+  if [[ -z "$port" || ! "$port" =~ ^[0-9]+$ || "$port" -lt 1 || "$port" -gt 65535 ]]; then
+    log "invalid or missing ListenPort in ${conf}: ${port}"
+    echo "Invalid or missing ListenPort" >&2
+    exit 1
+  fi
+
+  # A regra só é removida quando UFW existe e está ativo.
+  if ! command -v ufw >/dev/null 2>&1; then
+    log "ufw not installed; skipping firewall close for udp/${port}"
+    return
+  fi
+
+  if ! ufw status | grep -qi '^Status: active'; then
+    log "ufw inactive; skipping firewall close for udp/${port}"
+    return
+  fi
+
+  if ufw delete allow "${port}/udp" >/dev/null 2>&1; then
+    log "ufw allow ${port}/udp removed"
+    return
+  fi
+
+  log "ufw allow ${port}/udp was not present"
+}
+
+iface="${1:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if [[ ! -f "/etc/wireguard/${iface}.conf" ]]; then
+  log "config not found for ${iface}"
+  echo "Network config not found" >&2
+  exit 1
+fi
+
+systemctl stop "wg-quick@${iface}" || true
+log "network ${iface} stopped"
+ensure_ufw_port_closed "/etc/wireguard/${iface}.conf"

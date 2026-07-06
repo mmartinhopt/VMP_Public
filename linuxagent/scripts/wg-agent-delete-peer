@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Remove um peer do estado ativo e da configuração persistente da interface WireGuard.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [delete-peer] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+remove_peer_from_config() {
+  # A escrita através de um ficheiro temporário evita deixar uma configuração parcialmente editada.
+  local conf="$1"
+  local key="$2"
+  local tmp
+  tmp="$(mktemp)"
+
+  awk -v target_key="$key" '
+    function flush_block(    i) {
+      if (line_count == 0) return
+
+      if (!(section == "peer" && public_key == target_key)) {
+        for (i = 1; i <= line_count; i++) print lines[i]
+      }
+
+      line_count = 0
+      section = ""
+      public_key = ""
+    }
+
+    /^[[:space:]]*\[/ {
+      flush_block()
+      section = (tolower($0) ~ /^[[:space:]]*\[peer\][[:space:]]*$/) ? "peer" : "other"
+    }
+
+    {
+      line_count++
+      lines[line_count] = $0
+
+      if (section == "peer" && $0 ~ /^[[:space:]]*PublicKey[[:space:]]*=/) {
+        split($0, parts, "=")
+        public_key = parts[2]
+        gsub(/[[:space:]]/, "", public_key)
+      }
+    }
+
+    END {
+      flush_block()
+    }
+  ' "$conf" > "$tmp"
+
+  install -m 600 "$tmp" "$conf"
+  rm -f "$tmp"
+}
+
+iface="${1:-}"
+public_key="${2:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if [[ -z "$public_key" ]]; then
+  log "missing peer public key"
+  echo "Missing peer public key" >&2
+  exit 1
+fi
+
+config_path="/etc/wireguard/${iface}.conf"
+existing_allowed_ips="$(wg show "$iface" allowed-ips 2>/dev/null | awk -v key="$public_key" '$1 == key {print $2}')"
+
+if [[ -n "$existing_allowed_ips" ]]; then
+  # Atualiza primeiro o runtime para interromper imediatamente o acesso do peer.
+  wg set "$iface" peer "$public_key" remove
+  log "peer removed from runtime for ${iface}"
+else
+  log "peer not found in runtime on ${iface}; editing config directly"
+fi
+
+if [[ -f "$config_path" ]]; then
+  remove_peer_from_config "$config_path" "$public_key"
+  log "peer removed from ${config_path}"
+else
+  log "config not found for ${iface}; runtime removal only"
+fi

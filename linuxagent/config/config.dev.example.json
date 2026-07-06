@@ -1,0 +1,9 @@
+{
+  "backendUrl": "http://127.0.0.1:3001",
+  "syncIntervalSeconds": 10,
+  "secretPath": "./config/secret.local",
+  "logPath": "./logs/agent.log",
+  "scriptsDir": "/usr/local/bin",
+  "stateDir": "./state",
+  "peerOnlineSeconds": 180
+}

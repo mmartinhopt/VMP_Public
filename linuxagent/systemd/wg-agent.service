@@ -1,0 +1,20 @@
+# Executa o agente WireGuard com privilégios reduzidos e acesso apenas aos caminhos necessários.
+[Unit]
+Description=WireGuard Management Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=wg-agent
+Group=wg-agent
+ExecStart=/usr/bin/node /opt/wg-agent/dist/main.js
+Restart=always
+RestartSec=5
+# As restrições isolam o serviço sem impedir a escrita das configurações e do estado gerido.
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/wireguard /etc/ufw /etc/sysctl.d /run /var/lib/wg-agent /var/log/wg-agent
+
+[Install]
+WantedBy=multi-user.target

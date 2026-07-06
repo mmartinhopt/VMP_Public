@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Para, desativa e remove definitivamente uma interface WireGuard gerida pelo agente.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [delete-network] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+iface="${1:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if ! systemctl is-active --quiet "wg-quick@${iface}"; then
+  log "wg-quick@${iface} not active"
+fi
+
+# A remoção é idempotente: serviços já parados ou desativados não fazem falhar a tarefa.
+systemctl stop "wg-quick@${iface}" || true
+systemctl disable "wg-quick@${iface}" || true
+rm -f "/etc/wireguard/${iface}.conf"
+log "network ${iface} removed"

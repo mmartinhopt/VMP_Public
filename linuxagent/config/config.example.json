@@ -1,0 +1,9 @@
+{
+  "backendUrl": "https://api.exemplo.com",
+  "syncIntervalSeconds": 10,
+  "secretPath": "/etc/wg-agent/secret",
+  "logPath": "/var/log/wg-agent/agent.log",
+  "scriptsDir": "/usr/local/bin",
+  "stateDir": "/var/lib/wg-agent",
+  "peerOnlineSeconds": 180
+}

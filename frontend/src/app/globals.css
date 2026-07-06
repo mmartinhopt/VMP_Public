@@ -1,0 +1,209 @@
+/*
+ * Base visual comum do frontend VMP.
+ * Define cores, cartões, tabelas responsivas e animações usadas em toda a consola.
+ */
+@import "tailwindcss";
+
+html {
+  scrollbar-gutter: stable;
+}
+
+body {
+  overflow-y: scroll;
+}
+
+:root {
+  /* Paleta semântica partilhada por toda a consola. */
+  --background: #f3f5ef;
+  --foreground: #121712;
+  --muted: #5a6757;
+  --surface: #ffffff;
+  --surface-strong: #ecf1e5;
+  --line: #d2dbce;
+  --brand: #1f6f4a;
+  --brand-strong: #18593b;
+  --brand-soft: #dff3e8;
+  --warning: #e7a43b;
+  --danger: #d2453f;
+  --info: #2d5b87;
+}
+
+.app-bg {
+  background: #f3f5ef;
+}
+
+.panel {
+  background: color-mix(in oklab, var(--surface), white 20%);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 12px 32px rgba(18, 23, 18, 0.08);
+}
+
+.panel-soft {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 12px 32px rgba(18, 23, 18, 0.08);
+}
+
+.grid-fade {
+  background-color: var(--surface);
+}
+
+.shadcn-card {
+  /* Contentor base usado por formulários, tabelas e painéis de detalhe. */
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  box-shadow: 0 1px 2px rgba(18, 23, 18, 0.08);
+}
+
+.console-main > .shadcn-card:only-child {
+  flex: 1;
+}
+
+.console-main {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.console-main > * {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.shadcn-card-header {
+  min-width: 0;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.shadcn-card-content {
+  width: 100%;
+  max-width: 100%;
+  padding: 1rem 1.25rem;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.shadcn-subtle {
+  color: var(--muted);
+}
+
+.shadcn-table {
+  /* As colunas adaptam-se ao conteúdo sem ultrapassar o cartão que as contém. */
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.shadcn-table thead {
+  background: var(--surface-strong);
+}
+
+.shadcn-table th {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.shadcn-table th,
+.shadcn-table td {
+  min-width: 0;
+  max-width: 20rem;
+  padding: 0.55rem 0.5rem;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.shadcn-table td > .flex {
+  flex-wrap: wrap;
+}
+
+.shadcn-table td button,
+.shadcn-table td a {
+  max-width: 100%;
+}
+
+@media (max-width: 1024px) {
+  /* Em ecrãs menores, reduz a densidade sem esconder informação das tabelas. */
+  .shadcn-card-content {
+    padding-inline: 0.75rem;
+  }
+
+  .shadcn-table {
+    font-size: 0.75rem;
+  }
+
+  .shadcn-table th,
+  .shadcn-table td {
+    max-width: 14rem;
+    padding: 0.45rem 0.35rem;
+  }
+}
+
+.kpi-pop {
+  animation: kpi-pop 0.55s ease both;
+}
+
+.reveal-up {
+  animation: reveal-up 0.7s ease both;
+}
+
+.drawer-backdrop {
+  animation: drawer-backdrop 0.2s ease both;
+}
+
+.drawer-slide-in {
+  animation: drawer-in 0.35s ease both;
+}
+
+@keyframes kpi-pop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes reveal-up {
+  /* Entrada discreta dos painéis quando a página é apresentada. */
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawer-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}

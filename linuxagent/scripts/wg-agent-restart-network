@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Reinicia uma interface WireGuard depois de validar porta, firewall e encaminhamento.
+set -euo pipefail
+
+LOG_FILE="/var/log/wg-agent/agent-scripts.log"
+
+log() {
+  local message="$1"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  echo "${ts} [restart-network] ${message}" | tee -a "$LOG_FILE" >/dev/null
+}
+
+get_listen_port() {
+  local conf="$1"
+  grep -E '^[[:space:]]*ListenPort[[:space:]]*=' "$conf" | head -n1 | awk -F'=' '{print $2}' | tr -d '[:space:]'
+}
+
+assert_listen_port_available() {
+  local iface="$1"
+  local conf="$2"
+  local port
+  port="$(get_listen_port "$conf")"
+
+  if [[ -z "$port" || ! "$port" =~ ^[0-9]+$ || "$port" -lt 1 || "$port" -gt 65535 ]]; then
+    log "invalid or missing ListenPort in ${conf}: ${port}"
+    echo "Invalid or missing ListenPort" >&2
+    exit 1
+  fi
+
+  shopt -s nullglob
+  for existing_conf in /etc/wireguard/*.conf; do
+    local existing_iface
+    local existing_port
+    existing_iface="$(basename "$existing_conf" .conf)"
+    existing_port="$(get_listen_port "$existing_conf")"
+
+    if [[ "$existing_iface" != "$iface" && "$existing_port" == "$port" ]] &&
+      systemctl is-active --quiet "wg-quick@${existing_iface}"; then
+      log "ListenPort ${port} already active on ${existing_iface}"
+      echo "ListenPort ${port} already active on ${existing_iface}" >&2
+      exit 1
+    fi
+  done
+  shopt -u nullglob
+}
+
+ensure_ufw_port_open() {
+  local conf="$1"
+  local port
+  port="$(get_listen_port "$conf")"
+
+  if [[ -z "$port" || ! "$port" =~ ^[0-9]+$ || "$port" -lt 1 || "$port" -gt 65535 ]]; then
+    log "invalid or missing ListenPort in ${conf}: ${port}"
+    echo "Invalid or missing ListenPort" >&2
+    exit 1
+  fi
+
+  if ! command -v ufw >/dev/null 2>&1; then
+    log "ufw not installed; skipping firewall open for udp/${port}"
+    return
+  fi
+
+  if ! ufw status | grep -qi '^Status: active'; then
+    log "ufw inactive; skipping firewall open for udp/${port}"
+    return
+  fi
+
+  if ufw allow "${port}/udp" >/dev/null 2>&1; then
+    log "ufw allow ${port}/udp ensured"
+    return
+  fi
+
+  log "ufw allow ${port}/udp failed; continuing without changing UFW"
+}
+
+get_interface_cidr() {
+  local conf="$1"
+  grep -E '^[[:space:]]*Address[[:space:]]*=' "$conf" |
+    head -n1 |
+    awk -F'=' '{print $2}' |
+    awk -F',' '{print $1}' |
+    tr -d '[:space:]'
+}
+
+ensure_routing() {
+  local iface="$1"
+  local conf="$2"
+  local cidr
+  cidr="$(get_interface_cidr "$conf")"
+
+  if [[ -z "$cidr" ]]; then
+    log "Address missing in ${conf}; routing validation skipped"
+    return
+  fi
+
+  /usr/local/bin/wg-agent-ensure-network-routing "$iface" "$cidr"
+}
+
+iface="${1:-}"
+
+if [[ -z "$iface" || ! "$iface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+  log "invalid interface name: ${iface}"
+  echo "Invalid interface name" >&2
+  exit 1
+fi
+
+if [[ ! -f "/etc/wireguard/${iface}.conf" ]]; then
+  log "config not found for ${iface}"
+  echo "Network config not found" >&2
+  exit 1
+fi
+
+assert_listen_port_available "$iface" "/etc/wireguard/${iface}.conf"
+# As dependências de rede são garantidas antes de interromper a interface atual.
+ensure_ufw_port_open "/etc/wireguard/${iface}.conf"
+ensure_routing "$iface" "/etc/wireguard/${iface}.conf"
+systemctl restart "wg-quick@${iface}"
+log "restart executed for ${iface}"
